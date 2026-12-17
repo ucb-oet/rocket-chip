@@ -59,7 +59,7 @@ object RocketTrace {
     (c === VectorReplayCause.page_crossing)  -> ReplayCause.page_crossing,
     true.B                                   -> ReplayCause.vector))
 
-  /** Why the instruction in Decode stalls: the first term of `ctrl_stalld` that holds as the stall begins. */
+  /** Why the instruction in Decode stalls: the first term of `ctrl_stalld` that holds in the cycle. */
   object StallCause extends ChiselEnum {
     val execute_hazard   = Value // needs the result of the instruction in Execute, the blocker
     val memory_hazard    = Value // in Memory
@@ -91,7 +91,7 @@ object RocketTrace {
     val Buffer = Value // in the instruction buffer, which holds a half of it
   }
 
-  /** Why S2 could not enqueue a packet. */
+  /** Why S2 could not enqueue a packet, the last time it tried. */
   object MissCause extends ChiselEnum {
     val cache_miss = Value // the I-cache missed and asked for the line
     val cache_busy = Value // the I-cache did not answer, without asking, as while it refills another line

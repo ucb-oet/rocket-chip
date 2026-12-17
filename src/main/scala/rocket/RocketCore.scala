@@ -1095,7 +1095,7 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
     id_traced := id_head && (id_traced || !csr.io.interrupt) && ctrl_stalld && !take_pc
 
     // Decode. A head issues in its first cycle or stalls from it, so its create event sets the stage it has after
-    // the edge and carries the stall's cause and blocker.
+    // the edge and carries the stall's cause and blocker. A stall event reports each later cycle it stays stalled.
     val id_stall_cause = PriorityMux(Seq(
       id_ex_hazard -> StallCause.execute_hazard,
       id_mem_hazard -> StallCause.memory_hazard,
@@ -1131,25 +1131,33 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
         captures(i)
         active.add(i)
       }
+    def blockedBy(i: Instruction, blocker: Option[Instruction]) = blocker match {
+      case Some(b) => i.blocked(by = b)
+      case None    => i.blocked(by = Absent)
+    }
+    // Reports a stall with the instruction it waits on, if any.
+    def withBlocker(report: Option[Instruction] => Unit) =
+      when (id_hazard) {
+        report(Some(instructionIn(id_blocker_stage)))
+      } .elsewhen (id_vconfig_stall) {
+        report(Some(instructionIn(id_vconfig_stage)))
+      } .otherwise {
+        report(None)
+      }
     def decodeIssuing() = decode(Stage.Execute) { _ => "stall" := Absent; "by" := Absent }
     def decodeStalled(blocker: Option[Instruction]) = decode(Stage.Decode) { i =>
       "stall" := id_stall_cause
-      blocker match {
-        case Some(b) => i.blocked(by = b)
-        case None    => i.blocked(by = Absent)
-      }
+      blockedBy(i, blocker)
     }
     when (id_new && !ctrl_killd) {
       decodeIssuing()
     }
     when (id_new && ctrl_stalld) {
-      when (id_hazard) {
-        decodeStalled(Some(instructionIn(id_blocker_stage)))
-      } .elsewhen (id_vconfig_stall) {
-        decodeStalled(Some(instructionIn(id_vconfig_stage)))
-      } .otherwise {
-        decodeStalled(None)
-      }
+      withBlocker(decodeStalled)
+    }
+    when (id_traced && ctrl_stalld) {
+      val i = instructionIn(Stage.Decode)
+      withBlocker { blocker => i.event("stall") { "cause" := id_stall_cause; blockedBy(i, blocker) } }
     }
     when (id_traced && !ctrl_killd) {
       val i = instructionIn(Stage.Decode)

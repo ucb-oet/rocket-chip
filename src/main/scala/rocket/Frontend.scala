@@ -390,7 +390,8 @@ class FrontendModule(outer: Frontend) extends LazyModuleImp(outer)
     import RocketTrace.{Fetch, FetchReplayCause, FetchStage, MissCause}
 
     def packetsIn(stage: FetchStage.Type) = packets.where(_.stage === stage)
-    def packetInS2 = packets.where(p => p.stage === FetchStage.S2 || p.stage === FetchStage.Miss).only
+    def packetsInS2 = packets.where(p => p.stage === FetchStage.S2 || p.stage === FetchStage.Miss)
+    def packetInS2 = packetsInS2.only
     // S1 holds the address s0 asked for again because S2 failed. It is the packet in Miss, unless S2 held no request,
     // as when s0 left it empty for want of queue space.
     val s1_retry = RegNext(s0_valid && !io.cpu.req.valid && s2_replay, false.B)
@@ -408,16 +409,20 @@ class FrontendModule(outer: Frontend) extends LazyModuleImp(outer)
         lookup()
       }
     }
-    // S2 fails. A packet is in S2 only if S2 holds a request, and only on its first failure.
-    when (s2_valid && !fq.io.enq.fire && !io.cpu.req.valid) {
-      val cause = PriorityMux(Seq(
-        (fq.io.enq.valid && !fq.io.enq.ready) -> MissCause.queue_full,
-        s2_tlb_resp.miss -> MissCause.tlb,
-        icache.io.perf.acquire -> MissCause.cache_miss,
-        true.B -> MissCause.cache_busy))
-      EventTrace.test(packetsIn(FetchStage.S2).size === 1) {
-        val f = packetsIn(FetchStage.S2).only
-        f.event("miss") { f.stage := FetchStage.Miss; "cause" := cause; f.blocked() }
+    // S2 fails, and the packet waits in Miss until S2 enqueues it or a redirect kills it. A packet is in S2 only if
+    // S2 holds a request, and only until its first failure. The packet records a miss in every cycle it waits, with
+    // the cause of S2's last failure, which a register holds while s0 and S1 ask for it again.
+    val s2_fail = s2_valid && !fq.io.enq.fire && !io.cpu.req.valid
+    val s2_miss_cause = PriorityMux(Seq(
+      (fq.io.enq.valid && !fq.io.enq.ready) -> MissCause.queue_full,
+      s2_tlb_resp.miss -> MissCause.tlb,
+      icache.io.perf.acquire -> MissCause.cache_miss,
+      true.B -> MissCause.cache_busy))
+    val miss_cause = Mux(s2_fail, s2_miss_cause, RegEnable(s2_miss_cause, s2_fail))
+    when (!fq.io.enq.fire && !io.cpu.req.valid) {
+      EventTrace.test(packetsInS2.size === 1) {
+        val f = packetInS2
+        f.event("miss") { f.stage := FetchStage.Miss; "cause" := miss_cause; f.blocked() }
       }
     }
     // S2 hands on a packet marked for replay, which Writeback refetches. The causes follow fq.io.enq.bits.replay's
